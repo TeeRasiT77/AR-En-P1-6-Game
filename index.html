@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>เกม AR ฝึกพูดภาษาอังกฤษ</title>
+    
+    <!-- Google Fonts: Mitr -->
+    <link href="https://fonts.googleapis.com/css2?family=Mitr:wght@300;400;500;600&display=swap" rel="stylesheet">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Mitr', 'sans-serif'] },
+                    colors: { primary: '#FF9A9E', secondary: '#FECFEF' }
+                }
+            }
+        }
+    </script>
+
+    <!-- MediaPipe Face Mesh & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <!-- Canvas Confetti -->
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.45);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.6);
+            box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.15);
+        }
+        /* Mirror the camera/canvas naturally */
+        #output-canvas, #camera-video { transform: scaleX(-1); }
+        
+        /* Vignette Effect for Wrong Answer */
+        .vignette-active::after {
+            content: '';
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(circle, transparent 50%, rgba(50, 0, 0, 0.8) 120%);
+            pointer-events: none;
+            animation: pulseVignette 1.5s infinite alternate;
+            z-index: 10;
+        }
+        @keyframes pulseVignette { from { opacity: 0.7; } to { opacity: 1; } }
+        
+        .pulse-anim { animation: pulse 1s infinite; }
+        @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
+    </style>
+</head>
+<body class="h-screen w-screen bg-gradient-to-br from-primary to-orange-300 font-sans text-gray-800 overflow-hidden relative">
+
+    <!-- MAIN LAYOUT -->
+    <div class="flex flex-col md:flex-row h-full w-full">
+        
+        <!-- LEFT SIDE: UI & GAMEPLAY -->
+        <div class="w-full md:w-1/2 h-[45%] md:h-full p-4 md:p-8 flex flex-col justify-center items-center z-10 relative">
+            <div class="glass-panel w-full max-w-md h-full rounded-3xl p-6 flex flex-col items-center justify-between relative overflow-hidden transition-all duration-300">
+                
+                <!-- Header: Score & Question -->
+                <div class="w-full flex justify-between items-center bg-white bg-opacity-50 px-4 py-2 rounded-2xl shadow-sm">
+                    <div class="text-lg font-medium text-pink-600">ข้อที่ <span id="ui-question-count">0/10</span></div>
+                    <div class="text-lg font-medium text-purple-600">คะแนน <span id="ui-score" class="text-2xl font-bold">0</span></div>
+                </div>
+
+                <!-- Status Badge -->
+                <div id="ui-status-badge" class="mt-4 px-6 py-2 rounded-full text-white font-medium text-lg shadow-md bg-blue-400 opacity-0 transition-opacity duration-300">
+                    เตรียมตัว...
+                </div>
+
+                <!-- Vocabulary Display -->
+                <div class="flex flex-col items-center justify-center flex-grow text-center w-full">
+                    <h1 id="ui-english-word" class="text-6xl md:text-7xl font-bold text-gray-800 tracking-wider mb-2 drop-shadow-md transition-transform duration-300">WORD</h1>
+                    <h2 id="ui-thai-word" class="text-2xl md:text-3xl font-medium text-pink-600 drop-shadow-sm">คำแปล</h2>
+                    <p id="ui-user-speech" class="mt-4 text-lg text-gray-500 italic min-h-[1.75rem]">&nbsp;</p>
+                </div>
+
+                <!-- Meter Bar -->
+                <div class="w-full mt-4">
+                    <div class="flex justify-between text-sm font-medium text-gray-600 mb-1">
+                        <span>ความแม่นยำ</span>
+                        <span id="ui-meter-text">0%</span>
+                    </div>
+                    <div class="w-full bg-gray-200 rounded-full h-4 shadow-inner overflow-hidden border border-white">
+                        <div id="ui-meter-fill" class="bg-gray-400 h-4 rounded-full transition-all duration-500 w-0"></div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- RIGHT SIDE: CAMERA & AR -->
+        <div id="camera-container" class="w-full md:w-1/2 h-[55%] md:h-full relative bg-gray-900 border-t-4 md:border-t-0 md:border-l-4 border-white shadow-2xl flex items-center justify-center overflow-hidden">
+            <!-- Loading Indicator -->
+            <div id="camera-loading" class="absolute flex flex-col items-center justify-center text-white z-20">
+                <svg class="animate-spin h-10 w-10 text-pink-400 mb-3" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+                <span class="text-lg animate-pulse">กำลังโหลดระบบ AR & กล้อง...</span>
+            </div>
+            
+            <video id="camera-video" class="absolute w-full h-full object-cover hidden" playsinline></video>
+            <!-- Canvas is set to relative sizing to match object-cover behavior of video -->
+            <canvas id="output-canvas" class="absolute w-full h-full object-cover z-10"></canvas>
+        </div>
+    </div>
+
+    <!-- MODALS OVERLAYS -->
+
+    <!-- Start Screen -->
+    <div id="modal-start" class="absolute inset-0 bg-white bg-opacity-80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div class="glass-panel max-w-lg w-full rounded-3xl p-8 text-center shadow-2xl">
+            <h1 class="text-4xl md:text-5xl font-bold text-pink-500 mb-4 drop-shadow-sm">Magic English AR</h1>
+            <p class="text-lg text-gray-700 mb-6">เกมฝึกพูดภาษาอังกฤษแสนสนุก!<br>ระบบต้องการขอสิทธิ์เข้าถึง <b class="text-pink-600">กล้อง</b> และ <b class="text-blue-500">ไมโครโฟน</b> เพื่อเริ่มเล่น</p>
+            <button id="btn-start" class="bg-gradient-to-r from-pink-400 to-purple-400 text-white text-2xl font-semibold px-8 py-4 rounded-full shadow-lg hover:shadow-xl transform hover:scale-105 transition-all pulse-anim w-full md:w-auto">
+                เริ่มเกมเลย!
+            </button>
+        </div>
+    </div>
+
+    <!-- End Screen -->
+    <div id="modal-end" class="absolute inset-0 bg-gray-900 bg-opacity-80 backdrop-blur-md z-50 flex items-center justify-center p-4 hidden">
+        <div class="glass-panel max-w-md w-full rounded-3xl p-8 text-center shadow-2xl bg-white border-2 border-pink-300">
+            <h2 id="end-title" class="text-4xl font-bold text-purple-600 mb-2">สรุปคะแนน</h2>
+            <div class="text-6xl font-black text-pink-500 my-6 drop-shadow-md"><span id="end-score">0</span><span class="text-4xl text-gray-400">/10</span></div>
+            <p id="end-message" class="text-xl text-gray-700 mb-8 font-medium">เก่งมากๆ เลย!</p>
+            <button id="btn-restart" class="bg-gradient-to-r from-blue-400 to-teal-400 text-white text-xl font-semibold px-8 py-3 rounded-full shadow-lg hover:shadow-xl transform hover:scale-105 transition-all w-full">
+                เล่นใหม่อีกครั้ง
+            </button>
+        </div>
+    </div>
+
+    <!-- Message/Alert Box -->
+    <div id="modal-alert" class="absolute inset-0 bg-black bg-opacity-60 z-[60] flex items-center justify-center p-4 hidden">
+        <div class="bg-white rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl border-t-8 border-red-500">
+            <div class="text-4xl mb-2">⚠️</div>
+            <h3 class="text-xl font-bold text-gray-800 mb-2">แจ้งเตือน</h3>
+            <p id="alert-message" class="text-gray-600 mb-6">ข้อความแจ้งเตือน</p>
+            <button onclick="document.getElementById('modal-alert').classList.add('hidden')" class="bg-red-500 text-white px-6 py-2 rounded-full font-medium hover:bg-red-600 w-full">
+                ตกลง
+            </button>
+        </div>
+    </div>
+
+    <!-- JAVASCRIPT LOGIC -->
+    <script>
+        /* =========================================
+           1. VOCABULARY DATABASE (100 Words)
+           ========================================= */
+        const vocabDB = [
+            {en: "Apple", th: "แอปเปิ้ล"}, {en: "Banana", th: "กล้วย"}, {en: "Cat", th: "แมว"}, {en: "Dog", th: "สุนัข"}, {en: "Elephant", th: "ช้าง"},
+            {en: "Fish", th: "ปลา"}, {en: "Bird", th: "นก"}, {en: "Sun", th: "พระอาทิตย์"}, {en: "Moon", th: "พระจันทร์"}, {en: "Star", th: "ดาว"},
+            {en: "Water", th: "น้ำ"}, {en: "Fire", th: "ไฟ"}, {en: "Tree", th: "ต้นไม้"}, {en: "Flower", th: "ดอกไม้"}, {en: "Car", th: "รถยนต์"},
+            {en: "Book", th: "หนังสือ"}, {en: "Pen", th: "ปากกา"}, {en: "Pencil", th: "ดินสอ"}, {en: "School", th: "โรงเรียน"}, {en: "Teacher", th: "คุณครู"},
+            {en: "Student", th: "นักเรียน"}, {en: "House", th: "บ้าน"}, {en: "Door", th: "ประตู"}, {en: "Window", th: "หน้าต่าง"}, {en: "Table", th: "โต๊ะ"},
+            {en: "Chair", th: "เก้าอี้"}, {en: "Bed", th: "เตียงนอน"}, {en: "Shirt", th: "เสื้อ"}, {en: "Pants", th: "กางเกง"}, {en: "Shoes", th: "รองเท้า"},
+            {en: "Hat", th: "หมวก"}, {en: "Hand", th: "มือ"}, {en: "Foot", th: "เท้า"}, {en: "Head", th: "หัว"}, {en: "Eye", th: "ตา"},
+            {en: "Ear", th: "หู"}, {en: "Nose", th: "จมูก"}, {en: "Mouth", th: "ปาก"}, {en: "Hair", th: "เส้นผม"}, {en: "Face", th: "ใบหน้า"},
+            {en: "Color", th: "สี"}, {en: "Red", th: "สีแดง"}, {en: "Blue", th: "สีน้ำเงิน"}, {en: "Green", th: "สีเขียว"}, {en: "Yellow", th: "สีเหลือง"},
+            {en: "Black", th: "สีดำ"}, {en: "White", th: "สีขาว"}, {en: "Pink", th: "สีชมพู"}, {en: "Orange", th: "สีส้ม"}, {en: "Purple", th: "สีม่วง"},
+            {en: "One", th: "หนึ่ง"}, {en: "Two", th: "สอง"}, {en: "Three", th: "สาม"}, {en: "Four", th: "สี่"}, {en: "Five", th: "ห้า"},
+            {en: "Six", th: "หก"}, {en: "Seven", th: "เจ็ด"}, {en: "Eight", th: "แปด"}, {en: "Nine", th: "เก้า"}, {en: "Ten", th: "สิบ"},
+            {en: "Happy", th: "มีความสุข"}, {en: "Sad", th: "เสียใจ"}, {en: "Angry", th: "โกรธ"}, {en: "Good", th: "ดี"}, {en: "Bad", th: "ไม่ดี"},
+            {en: "Big", th: "ใหญ่"}, {en: "Small", th: "เล็ก"}, {en: "Long", th: "ยาว"}, {en: "Short", th: "สั้น"}, {en: "Hot", th: "ร้อน"},
+            {en: "Cold", th: "หนาว"}, {en: "Fast", th: "เร็ว"}, {en: "Slow", th: "ช้า"}, {en: "Day", th: "กลางวัน"}, {en: "Night", th: "กลางคืน"},
+            {en: "Morning", th: "ตอนเช้า"}, {en: "Mother", th: "แม่"}, {en: "Father", th: "พ่อ"}, {en: "Brother", th: "พี่ชาย/น้องชาย"}, {en: "Sister", th: "พี่สาว/น้องสาว"},
+            {en: "Boy", th: "เด็กผู้ชาย"}, {en: "Girl", th: "เด็กผู้หญิง"}, {en: "Baby", th: "ทารก"}, {en: "Friend", th: "เพื่อน"}, {en: "Food", th: "อาหาร"},
+            {en: "Milk", th: "นม"}, {en: "Juice", th: "น้ำผลไม้"}, {en: "Bread", th: "ขนมปัง"}, {en: "Egg", th: "ไข่"}, {en: "Meat", th: "เนื้อสัตว์"},
+            {en: "Chicken", th: "ไก่"}, {en: "Pig", th: "หมู"}, {en: "Cow", th: "วัว"}, {en: "Horse", th: "ม้า"}, {en: "Duck", th: "เป็ด"},
+            {en: "Monkey", th: "ลิง"}, {en: "Snake", th: "งู"}, {en: "Bear", th: "หมี"}, {en: "Lion", th: "สิงโต"}, {en: "Tiger", th: "เสือ"}
+        ];
+
+        // Shuffle function
+        function shuffleArray(array) {
+            let curId = array.length;
+            while (0 !== curId) {
+                let randId = Math.floor(Math.random() * curId);
+                curId -= 1;
+                let tmp = array[curId];
+                array[curId] = array[randId];
+                array[randId] = tmp;
+            }
+            return array;
+        }
+
+        /* =========================================
+           2. WEB AUDIO API SYNTHESIZER
+           ========================================= */
+        const AudioEngine = {
+            ctx: null,
+            init: function() {
+                if (!this.ctx) {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                if (this.ctx.state === 'suspended') {
+                    this.ctx.resume();
+                }
+            },
+            playTone: function(freq, type, duration, vol = 0.1) {
+                if (!this.ctx) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                gain.gain.setValueAtTime(0, this.ctx.currentTime);
+                gain.gain.linearRampToValueAtTime(vol, this.ctx.currentTime + 0.05);
+                gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(this.ctx.currentTime + duration);
+            },
+            click: function() { this.playTone(600, 'sine', 0.1, 0.1); },
+            tick: function() { this.playTone(800, 'sine', 0.1, 0.1); },
+            go: function() { this.playTone(1200, 'square', 0.3, 0.1); },
+            correct: function() {
+                setTimeout(() => this.playTone(523.25, 'sine', 0.2, 0.15), 0);   // C5
+                setTimeout(() => this.playTone(659.25, 'sine', 0.2, 0.15), 100); // E5
+                setTimeout(() => this.playTone(783.99, 'sine', 0.4, 0.15), 200); // G5
+            },
+            wrong: function() {
+                this.playTone(150, 'sawtooth', 0.5, 0.2);
+            },
+            warning: function() {
+                setTimeout(() => this.playTone(300, 'square', 0.15, 0.1), 0);
+                setTimeout(() => this.playTone(250, 'square', 0.3, 0.1), 200);
+            },
+            fanfare: function() {
+                [0, 150, 300].forEach((t, i) => setTimeout(() => this.playTone(440 + (i*100), 'square', 0.2, 0.1), t));
+                setTimeout(() => this.playTone(880, 'square', 0.6, 0.1), 450);
+            },
+            gameOver: function() {
+                [0, 200, 400, 600].forEach((t, i) => setTimeout(() => this.playTone(300 - (i*40), 'sawtooth', 0.3, 0.15), t));
+            }
+        };
+
+        /* =========================================
+           3. SPEECH RECOGNITION (Web Speech API)
+           ========================================= */
+        const SpeechEngine = {
+            recognition: null,
+            isListening: false,
+            timeoutId: null,
+            init: function() {
+                const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (!SpeechRecognition) {
+                    GameController.showError("เบราว์เซอร์ของคุณไม่รองรับระบบสั่งงานด้วยเสียง กรุณาใช้ Google Chrome");
+                    return false;
+                }
+                this.recognition = new SpeechRecognition();
+                this.recognition.lang = 'en-US';
+                this.recognition.interimResults = false;
+                this.recognition.maxAlternatives = 1;
+
+                this.recognition.onresult = (event) => {
+                    this.stopListening();
+                    const transcript = event.results[0][0].transcript;
+                    GameController.processSpeechResult(transcript);
+                };
+
+                this.recognition.onerror = (event) => {
+                    this.stopListening();
+                    if(event.error === 'not-allowed') {
+                        GameController.showError("กรุณาอนุญาตให้ใช้งานไมโครโฟนเพื่อเล่นเกมนี้");
+                    } else if (event.error === 'no-speech') {
+                        GameController.processSpeechResult(""); // Handle as silence
+                    }
+                };
+                
+                this.recognition.onend = () => {
+                    if (this.isListening) {
+                        this.stopListening();
+                        GameController.processSpeechResult(""); // Trigger no-speech flow if it stops abruptly
+                    }
+                }
+                return true;
+            },
+            startListening: function(durationMs) {
+                if(!this.recognition) return;
+                try {
+                    this.isListening = true;
+                    this.recognition.start();
+                    // Auto stop after duration if no result
+                    this.timeoutId = setTimeout(() => {
+                        if(this.isListening) {
+                            this.recognition.stop();
+                        }
+                    }, durationMs);
+                } catch(e) {
+                    console.log("Speech recognition already started");
+                }
+            },
+            stopListening: function() {
+                this.isListening = false;
+                if(this.timeoutId) clearTimeout(this.timeoutId);
+                try { this.recognition.stop(); } catch(e){}
+            },
+            // Similarity Algorithm (Levenshtein based percentage)
+            calculateSimilarity: function(s1, s2) {
+                s1 = s1.toLowerCase().replace(/[.,!?]/g, '').trim();
+                s2 = s2.toLowerCase().replace(/[.,!?]/g, '').trim();
+                
+                if (s1 === s2) return 100;
+                if (s1.includes(s2) || s2.includes(s1)) return 90; // Bonus for containing the word
+                if (s1.length === 0 || s2.length === 0) return 0;
+
+                let costs = new Array();
+                for (let i = 0; i <= s1.length; i++) {
+                    let lastValue = i;
+                    for (let j = 0; j <= s2.length; j++) {
+                        if (i == 0) costs[j] = j;
+                        else {
+                            if (j > 0) {
+                                let newValue = costs[j - 1];
+                                if (s1.charAt(i - 1) != s2.charAt(j - 1))
+                                    newValue = Math.min(Math.min(newValue, lastValue), costs[j]) + 1;
+                                costs[j - 1] = lastValue;
+                                lastValue = newValue;
+                            }
+                        }
+                    }
+                    if (i > 0) costs[s2.length] = lastValue;
+                }
+                const distance = costs[s2.length];
+                const maxLength = Math.max(s1.length, s2.length);
+                return Math.round(((maxLength - distance) / maxLength) * 100);
+            }
+        };
+
+        /* =========================================
+           4. MEDIAPIPE AR ENGINE
+           ========================================= */
+        const AREngine = {
+            video: document.getElementById('camera-video'),
+            canvas: document.getElementById('output-canvas'),
+            ctx: document.getElementById('output-canvas').getContext('2d'),
+            faceMesh: null,
+            camera: null,
+            currentEffect: 'none', // 'none', 'crown', 'horns'
+            isReady: false,
+
+            init: async function() {
+                try {
+                    this.faceMesh = new FaceMesh({locateFile: (file) => {
+                        return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+                    }});
+                    this.faceMesh.setOptions({
+                        maxNumFaces: 1,
+                        refineLandmarks: true,
+                        minDetectionConfidence: 0.5,
+                        minTrackingConfidence: 0.5
+                    });
+                    this.faceMesh.onResults(this.onResults.bind(this));
+
+                    // Use facingMode: user for front camera
+                    this.camera = new Camera(this.video, {
+                        onFrame: async () => {
+                            await this.faceMesh.send({image: this.video});
+                        },
+                        width: 1280,
+                        height: 720,
+                        facingMode: 'user'
+                    });
+                    
+                    await this.camera.start();
+                    this.isReady = true;
+                    document.getElementById('camera-loading').classList.add('hidden');
+                    return true;
+                } catch (error) {
+                    console.error("Camera init error:", error);
+                    GameController.showError("ไม่สามารถเปิดกล้องได้ กรุณาตรวจสอบการอนุญาตใช้งานกล้อง");
+                    return false;
+                }
+            },
+            
+            // Adjust canvas size to match video rendering size
+            resizeCanvas: function() {
+                const rect = this.video.getBoundingClientRect();
+                if (this.canvas.width !== rect.width || this.canvas.height !== rect.height) {
+                    this.canvas.width = rect.width;
+                    this.canvas.height = rect.height;
+                }
+            },
+
+            onResults: function(results) {
+                this.resizeCanvas();
+                const w = this.canvas.width;
+                const h = this.canvas.height;
+                
+                this.ctx.clearRect(0, 0, w, h);
+                // Draw video frame
+                this.ctx.drawImage(results.image, 0, 0, w, h);
+
+                if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0 && this.currentEffect !== 'none') {
+                    const landmarks = results.multiFaceLandmarks[0];
+                    
+                    if (this.currentEffect === 'crown') {
+                        this.drawCrown(landmarks, w, h);
+                    } else if (this.currentEffect === 'horns') {
+                        this.drawHorns(landmarks, w, h);
+                    }
+                }
+            },
+
+            drawCrown: function(landmarks, w, h) {
+                // Landmarks: 10 (top), 234 (left edge), 454 (right edge)
+                const pt10 = landmarks[10];
+                const ptLeft = landmarks[234];
+                const ptRight = landmarks[454];
+
+                // Calculate width based on face width
+                const faceWidth = Math.sqrt(Math.pow(ptRight.x - ptLeft.x, 2) + Math.pow(ptRight.y - ptLeft.y, 2)) * w;
+                const crownWidth = faceWidth * 1.2;
+                const crownHeight = crownWidth * 0.6;
+
+                // Center x, y (move up from pt10)
+                const cx = pt10.x * w;
+                const cy = pt10.y * h - (crownHeight * 0.4);
+
+                // Calculate angle from eyes (33 left eye, 263 right eye)
+                const angle = Math.atan2(landmarks[263].y - landmarks[33].y, landmarks[263].x - landmarks[33].x);
+
+                this.ctx.save();
+                this.ctx.translate(cx, cy);
+                this.ctx.rotate(angle);
+                
+                // Draw Crown via Canvas Path
+                this.ctx.beginPath();
+                this.ctx.moveTo(-crownWidth/2, crownHeight/2); // Bottom left
+                this.ctx.lineTo(-crownWidth/2, -crownHeight/2); // Top left
+                this.ctx.lineTo(-crownWidth/6, 0); // Inner mid left
+                this.ctx.lineTo(0, -crownHeight/1.2); // Top center
+                this.ctx.lineTo(crownWidth/6, 0); // Inner mid right
+                this.ctx.lineTo(crownWidth/2, -crownHeight/2); // Top right
+                this.ctx.lineTo(crownWidth/2, crownHeight/2); // Bottom right
+                this.ctx.closePath();
+                
+                // Style
+                const gradient = this.ctx.createLinearGradient(0, -crownHeight, 0, crownHeight/2);
+                gradient.addColorStop(0, "#FFDF00");
+                gradient.addColorStop(1, "#DAA520");
+                this.ctx.fillStyle = gradient;
+                this.ctx.fill();
+                this.ctx.lineWidth = 3;
+                this.ctx.strokeStyle = "#B8860B";
+                this.ctx.stroke();
+
+                // Jewels
+                this.ctx.fillStyle = "#FF0000";
+                this.ctx.beginPath(); this.ctx.arc(0, -crownHeight/1.5, crownWidth/15, 0, Math.PI*2); this.ctx.fill();
+                this.ctx.fillStyle = "#0000FF";
+                this.ctx.beginPath(); this.ctx.arc(-crownWidth/2.5, -crownHeight/3, crownWidth/20, 0, Math.PI*2); this.ctx.fill();
+                this.ctx.beginPath(); this.ctx.arc(crownWidth/2.5, -crownHeight/3, crownWidth/20, 0, Math.PI*2); this.ctx.fill();
+
+                this.ctx.restore();
+            },
+
+            drawHorns: function(landmarks, w, h) {
+                // Landmarks for forehead: left ~21, right ~251
+                const ptLeftHorn = landmarks[21];
+                const ptRightHorn = landmarks[251];
+                
+                // Face width for scaling
+                const faceWidth = Math.sqrt(Math.pow(landmarks[454].x - landmarks[234].x, 2) + Math.pow(landmarks[454].y - landmarks[234].y, 2)) * w;
+                const hornSize = faceWidth * 0.4;
+                const angle = Math.atan2(landmarks[263].y - landmarks[33].y, landmarks[263].x - landmarks[33].x);
+
+                const drawSingleHorn = (pt, isLeft) => {
+                    this.ctx.save();
+                    this.ctx.translate(pt.x * w, pt.y * h - (hornSize*0.3));
+                    this.ctx.rotate(angle + (isLeft ? -0.3 : 0.3)); // Tilt slightly outwards
+                    
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(-hornSize/4, hornSize/4); // Base left
+                    // Curve up
+                    this.ctx.quadraticCurveTo(isLeft ? -hornSize/2 : hornSize/2, -hornSize/2, 0, -hornSize); // Tip
+                    this.ctx.quadraticCurveTo(isLeft ? 0 : 0, -hornSize/2, hornSize/4, hornSize/4); // Base right
+                    this.ctx.closePath();
+
+                    const gradient = this.ctx.createLinearGradient(0, -hornSize, 0, hornSize/4);
+                    gradient.addColorStop(0, "#330000"); // Dark tip
+                    gradient.addColorStop(1, "#FF0000"); // Red base
+                    this.ctx.fillStyle = gradient;
+                    this.ctx.fill();
+                    
+                    this.ctx.restore();
+                };
+
+                drawSingleHorn(ptLeftHorn, true);
+                drawSingleHorn(ptRightHorn, false);
+            },
+
+            setEffect: function(effectName) {
+                this.currentEffect = effectName;
+                const container = document.getElementById('camera-container');
+                if(effectName === 'horns') {
+                    container.classList.add('vignette-active');
+                } else {
+                    container.classList.remove('vignette-active');
+                }
+            }
+        };
+
+        /* =========================================
+           5. GAME CONTROLLER
+           ========================================= */
+        const GameController = {
+            wordList: [],
+            currentQuestionIndex: 0,
+            score: 0,
+            targetWordObj: null,
+            state: 'idle', // idle, countdown, listening, result
+
+            // UI Elements
+            ui: {
+                count: document.getElementById('ui-question-count'),
+                score: document.getElementById('ui-score'),
+                badge: document.getElementById('ui-status-badge'),
+                enWord: document.getElementById('ui-english-word'),
+                thWord: document.getElementById('ui-thai-word'),
+                userSpeech: document.getElementById('ui-user-speech'),
+                meterText: document.getElementById('ui-meter-text'),
+                meterFill: document.getElementById('ui-meter-fill'),
+                startModal: document.getElementById('modal-start'),
+                endModal: document.getElementById('modal-end'),
+                alertModal: document.getElementById('modal-alert')
+            },
+
+            init: async function() {
+                // Attach Events
+                document.getElementById('btn-start').addEventListener('click', () => this.startGame());
+                document.getElementById('btn-restart').addEventListener('click', () => this.resetGame());
+                
+                // Init Speech (Sync)
+                SpeechEngine.init();
+            },
+
+            startGame: async function() {
+                AudioEngine.init();
+                AudioEngine.click();
+                
+                // Hide Start Screen temporarily to show loading state
+                this.ui.startModal.classList.add('hidden');
+
+                // Initialize AR/Camera
+                if (!AREngine.isReady) {
+                    const cameraOk = await AREngine.init();
+                    if(!cameraOk) return; // Stop if camera fails
+                }
+
+                this.resetGame();
+            },
+
+            resetGame: function() {
+                AudioEngine.click();
+                this.ui.endModal.classList.add('hidden');
+                AREngine.setEffect('none');
+                
+                // Pick 10 random words
+                const shuffled = shuffleArray([...vocabDB]);
+                this.wordList = shuffled.slice(0, 10);
+                
+                this.currentQuestionIndex = 0;
+                this.score = 0;
+                this.ui.score.innerText = this.score;
+                
+                this.nextQuestion();
+            },
+
+            nextQuestion: function() {
+                if (this.currentQuestionIndex >= this.wordList.length) {
+                    this.endGame();
+                    return;
+                }
+
+                this.targetWordObj = this.wordList[this.currentQuestionIndex];
+                
+                // Reset UI for new question
+                this.ui.count.innerText = `${this.currentQuestionIndex + 1}/10`;
+                this.ui.enWord.innerText = this.targetWordObj.en;
+                this.ui.thWord.innerText = this.targetWordObj.th;
+                this.ui.userSpeech.innerHTML = "&nbsp;";
+                this.ui.userSpeech.className = "mt-4 text-lg text-gray-500 italic min-h-[1.75rem]";
+                this.ui.enWord.classList.remove('scale-110', 'text-green-500', 'text-red-500');
+                this.ui.enWord.classList.add('text-gray-800');
+                
+                this.updateMeter(0, 'gray');
+                AREngine.setEffect('none');
+                
+                this.startCountdown();
+            },
+
+            startCountdown: function() {
+                this.state = 'countdown';
+                let count = 3;
+                
+                // Setup Badge
+                this.ui.badge.className = "mt-4 px-6 py-2 rounded-full text-white font-medium text-lg shadow-md transition-opacity duration-300 opacity-100 bg-blue-400";
+                
+                const tickInterval = setInterval(() => {
+                    if (count > 0) {
+                        this.ui.badge.innerText = `เตรียมตัว... ${count}`;
+                        AudioEngine.tick();
+                        count--;
+                    } else {
+                        clearInterval(tickInterval);
+                        this.ui.badge.innerText = "🗣️ พูดเลย!";
+                        this.ui.badge.classList.replace('bg-blue-400', 'bg-green-500');
+                        this.ui.badge.classList.add('animate-pulse');
+                        AudioEngine.go();
+                        
+                        this.startListening();
+                    }
+                }, 1000);
+            },
+
+            startListening: function() {
+                this.state = 'listening';
+                // Listen for 5 seconds max
+                SpeechEngine.startListening(5000);
+            },
+
+            processSpeechResult: function(transcript) {
+                if(this.state !== 'listening') return;
+                this.state = 'result';
+                this.ui.badge.classList.remove('animate-pulse');
+                this.ui.badge.classList.replace('bg-green-500', 'bg-gray-400');
+                this.ui.badge.innerText = "ประมวลผล...";
+
+                // Handle No Speech
+                if (!transcript || transcript.trim() === "") {
+                    this.handleNoSpeech();
+                    return;
+                }
+
+                // Show what user said
+                this.ui.userSpeech.innerText = `คุณพูดว่า: "${transcript}"`;
+                
+                // Calculate Score
+                const target = this.targetWordObj.en;
+                const similarity = SpeechEngine.calculateSimilarity(transcript, target);
+                
+                if (similarity >= 80) {
+                    this.handleCorrect(similarity);
+                } else {
+                    this.handleWrong(similarity);
+                }
+            },
+
+            handleNoSpeech: function() {
+                AudioEngine.warning();
+                this.ui.userSpeech.innerText = "ไม่ได้ยินเสียงเลย ลองใหม่อีกครั้งนะ";
+                this.ui.userSpeech.classList.replace('text-gray-500', 'text-yellow-600');
+                this.ui.badge.innerText = "⚠️ ไม่ได้ยินเสียง";
+                this.ui.badge.classList.replace('bg-gray-400', 'bg-yellow-500');
+                this.updateMeter(0, 'yellow');
+                
+                // Retry same question after 2.5 seconds
+                setTimeout(() => {
+                    this.nextQuestion(); 
+                }, 2500);
+            },
+
+            handleCorrect: function(percentage) {
+                AudioEngine.correct();
+                this.score++;
+                this.ui.score.innerText = this.score;
+                
+                this.ui.badge.innerText = "✅ ยอดเยี่ยม!";
+                this.ui.badge.classList.replace('bg-gray-400', 'bg-green-500');
+                this.ui.enWord.classList.replace('text-gray-800', 'text-green-500');
+                this.ui.enWord.classList.add('scale-110');
+                this.ui.userSpeech.classList.replace('text-gray-500', 'text-green-600');
+                
+                this.updateMeter(percentage, 'green');
+                AREngine.setEffect('crown');
+                
+                // Trigger Confetti
+                confetti({
+                    particleCount: 100,
+                    spread: 70,
+                    origin: { y: 0.6 },
+                    colors: ['#FFDF00', '#FF69B4', '#00FF00']
+                });
+
+                this.scheduleNext();
+            },
+
+            handleWrong: function(percentage) {
+                AudioEngine.wrong();
+                this.ui.badge.innerText = "❌ เกือบไปแล้ว!";
+                this.ui.badge.classList.replace('bg-gray-400', 'bg-red-500');
+                this.ui.enWord.classList.replace('text-gray-800', 'text-red-500');
+                this.ui.userSpeech.classList.replace('text-gray-500', 'text-red-500');
+
+                this.updateMeter(percentage, 'red');
+                AREngine.setEffect('horns');
+
+                this.scheduleNext();
+            },
+
+            updateMeter: function(percentage, colorType) {
+                this.ui.meterText.innerText = `${percentage}%`;
+                this.ui.meterFill.style.width = `${percentage}%`;
+                
+                // Reset colors
+                this.ui.meterFill.className = "h-4 rounded-full transition-all duration-500";
+                this.ui.meterText.className = "";
+                
+                if (colorType === 'green') {
+                    this.ui.meterFill.classList.add('bg-green-500');
+                    this.ui.meterText.classList.add('text-green-600');
+                } else if (colorType === 'red') {
+                    this.ui.meterFill.classList.add('bg-red-500');
+                    this.ui.meterText.classList.add('text-red-600');
+                } else if (colorType === 'yellow') {
+                    this.ui.meterFill.classList.add('bg-yellow-500');
+                    this.ui.meterText.classList.add('text-yellow-600');
+                } else {
+                    this.ui.meterFill.classList.add('bg-gray-400');
+                    this.ui.meterText.classList.add('text-gray-600');
+                }
+            },
+
+            scheduleNext: function() {
+                // Wait 3 seconds before next question
+                setTimeout(() => {
+                    this.currentQuestionIndex++;
+                    this.ui.badge.classList.remove('opacity-100');
+                    this.ui.badge.classList.add('opacity-0');
+                    
+                    setTimeout(() => {
+                        this.nextQuestion();
+                    }, 300); // Wait for fade out
+                }, 3000);
+            },
+
+            endGame: function() {
+                this.state = 'idle';
+                AREngine.setEffect('none');
+                this.ui.endModal.classList.remove('hidden');
+                document.getElementById('end-score').innerText = this.score;
+                
+                const msgEl = document.getElementById('end-message');
+                if (this.score >= 8) {
+                    msgEl.innerText = "อัจฉริยะมาก! สำเนียงเป๊ะสุดๆ 🏆";
+                    AudioEngine.fanfare();
+                    // Lots of confetti
+                    let duration = 3 * 1000;
+                    let end = Date.now() + duration;
+                    (function frame() {
+                        confetti({ particleCount: 5, angle: 60, spread: 55, origin: { x: 0 }, colors: ['#FFDF00', '#FF69B4'] });
+                        confetti({ particleCount: 5, angle: 120, spread: 55, origin: { x: 1 }, colors: ['#FFDF00', '#00FF00'] });
+                        if (Date.now() < end) requestAnimationFrame(frame);
+                    }());
+                } else if (this.score >= 5) {
+                    msgEl.innerText = "เก่งมาก! ฝึกอีกนิดจะยอดเยี่ยมเลย 👍";
+                    AudioEngine.fanfare();
+                } else {
+                    msgEl.innerText = "ไม่เป็นไรนะ! ลองฝึกพูดใหม่อีกครั้ง สู้ๆ ✌️";
+                    AudioEngine.gameOver();
+                }
+            },
+
+            showError: function(msg) {
+                document.getElementById('alert-message').innerText = msg;
+                this.ui.alertModal.classList.remove('hidden');
+            }
+        };
+
+        // Boot
+        window.addEventListener('DOMContentLoaded', () => {
+            GameController.init();
+        });
+
+    </script>
+</body>
+</html>
