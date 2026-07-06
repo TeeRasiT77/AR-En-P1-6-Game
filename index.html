@@ -108,7 +108,7 @@
                 <span class="text-lg animate-pulse">กำลังโหลดระบบ AR & กล้อง...</span>
             </div>
             
-            <video id="camera-video" class="absolute w-full h-full object-cover hidden" playsinline></video>
+            <video id="camera-video" class="absolute w-full h-full object-cover opacity-0 z-0" playsinline autoplay muted></video>
             <!-- Canvas is set to relative sizing to match object-cover behavior of video -->
             <canvas id="output-canvas" class="absolute w-full h-full object-cover z-10"></canvas>
         </div>
@@ -384,7 +384,8 @@
             
             // Adjust canvas size to match video rendering size
             resizeCanvas: function() {
-                const rect = this.video.getBoundingClientRect();
+                const container = document.getElementById('camera-container');
+                const rect = container.getBoundingClientRect();
                 if (this.canvas.width !== rect.width || this.canvas.height !== rect.height) {
                     this.canvas.width = rect.width;
                     this.canvas.height = rect.height;
